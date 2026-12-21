@@ -69,7 +69,7 @@ python main.py          # 產出落在 data/reports/（入庫目錄——本地�
 
 ### GitHub Actions 自動化 (Production)
 
-每天台灣時間 09:23（UTC 01:23，與 panopticon-g-code 同時段，刻意離開整點避開排程尖峰）自動執行，15:23（UTC 07:23）備援場——早場成功則備援場全跳過、不呼叫 API；5xx 過載以指數退避重試約 17 分鐘，429 限流以 90 秒短重試兩次後快速放棄（持續 429 通常是每日額度用罄，重試無益）。每日 commit 也讓 repo 保持活躍——GitHub 會停用 60 天無活動 repo 的排程工作流程。
+每天台灣時間 09:23（UTC 01:23，與 panopticon-g-code 同時段，刻意離開整點避開排程尖峰）自動執行，15:23（UTC 07:23）備援場——早場成功則備援場全跳過、不呼叫 API；模型備援鏈 `gemini-3.6-flash` → `gemini-3.8-flash` → `gemini-3.5-flash-lite`：每個模型 5xx 過載退避重試 2 次（60s、120s）、429 限流等 90 秒重試 1 次，仍失敗即換下一個模型（免費層額度按模型計），三個模型最壞合計約 9 分鐘；實際使用的模型記錄在 JSON 的 `meta.model`。每日 commit 也讓 repo 保持活躍——GitHub 會停用 60 天無活動 repo 的排程工作流程。
 
 本 repo 只需設定一個 Secret：
 
@@ -84,4 +84,4 @@ python main.py          # 產出落在 data/reports/（入庫目錄——本地�
 
 - **嚴禁 Commit 私密資訊**：`.gitignore` 已排除 `.env` 與 `credentials.json`；`data/reports/` 是每日筆記的入庫目錄（會被 CI commit），嚴禁把測試或私密內容放進去。
 - **日誌格式**：每次執行應產生雙語日誌（Bilingual Log），紀錄 token 用量與解碼成功與否。
-- **額度觀念**：本系統每日僅 1 次請求（約數百 token）；若遇 503 為 Google 端容量問題而非帳號限額，長期解法是在 AI Studio 專案開啟計費。
+- **額度觀念**：本系統每日僅 1 次請求（約數百 token）；若遇 503 為 Google 端容量問題而非帳號限額，已由模型備援鏈緩解；若仍頻繁全數失敗，長期解法是在 AI Studio 專案開啟計費。

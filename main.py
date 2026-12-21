@@ -12,7 +12,14 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 # gemini-1.5-pro 已下線（API 回傳 404），此處需使用現行支援的模型
-MODEL = "gemini-3.6-flash"
+# 備援鏈：依序嘗試，前一個重試耗盡才換下一個。過載（503）通常是單一模型
+# 容量吃緊，換模型常即可成功；免費層額度亦按模型分開計算。
+# 皆為 Stable、未公告下線日（AI Studio docs/models、docs/deprecations，2026-12-22 查）
+MODELS = (
+    "gemini-3.6-flash",       # 主模型（維持原本輸出風格）
+    "gemini-3.8-flash",       # 同級較新 Flash，免費層可用
+    "gemini-3.5-flash-lite",  # 輕量末位備援，品質略低但較少過載
+)
 # 檔名日期對齊台灣日曆天（Actions runner 是 UTC，跨日會差一天）
 TZ = zoneinfo.ZoneInfo("Asia/Taipei")
 
@@ -35,18 +42,18 @@ LOOKBACK_DAYS = 2
 # 2026-12-10 兩邊都缺，故從這天起算
 SELF_HEAL_SINCE = "2026-12-10"
 
-# 暫時性錯誤分兩類，重試策略不同：
-# - 5xx 過載／上游錯誤：指數退避重試，視窗約 17 分鐘
-#   （免費層尖峰時段可能連續滿載數分鐘，實測 2026-10-06 連 5 次全 503、
-#   持續超過 2 分 40 秒），等得起就值得等
-# - 429 限流：每分鐘額度約 60 秒內滾動恢復，等待後重試一兩次即可；
-#   若持續 429，通常是每日額度用罄（免費層，或金鑰與其他專案共用），
-#   重試再久也不會恢復——快速放棄，改由手動 dispatch 補產
+# 每個模型的錯誤處理（重試耗盡即換 MODELS 下一個，換模型時不等待）：
+# - 5xx 過載／上游錯誤：指數退避重試 2 次（60s、120s）。單一模型曾連續
+#   503 超過 17 分鐘（2026-12-21），同模型久等不如換模型；三個模型最壞
+#   合計約 9 分鐘
+# - 429 限流：每分鐘額度約 60 秒內滾動恢復，等 90 秒重試 1 次；仍 429
+#   多半是該模型每日額度用罄——免費層額度按模型計，換模型即可
+# - 其他錯誤（404 模型下線、403 非免費層等）與回應格式錯誤：直接換模型
 OVERLOAD_CODES = {500, 502, 503, 504}
-OVERLOAD_RETRIES = 5
+OVERLOAD_RETRIES_PER_MODEL = 2
 BACKOFF_BASE_SECONDS = 60
 BACKOFF_MAX_SECONDS = 300
-RATE_LIMIT_RETRIES = 2
+RATE_LIMIT_RETRIES_PER_MODEL = 1
 RATE_LIMIT_WAIT_SECONDS = 90
 
 RESPONSE_SCHEMA = {
@@ -82,17 +89,19 @@ def build_prompt(today: str) -> str:
     """
 
 
-def generate_spiritual_content(client: genai.Client, today: str) -> dict:
-    config = types.GenerateContentConfig(
-        response_mime_type="application/json",
-        response_schema=RESPONSE_SCHEMA,
-    )
+class AllModelsFailed(RuntimeError):
+    """MODELS 備援鏈全部失敗。"""
+
+
+def call_model(client: genai.Client, model: str, today: str,
+               config: types.GenerateContentConfig) -> dict:
+    """單一模型含重試；重試耗盡或不可重試的錯誤即 raise，交由呼叫端換模型。"""
     overload_retries = 0
     rate_limit_retries = 0
     while True:
         try:
             response = client.models.generate_content(
-                model=MODEL, contents=build_prompt(today), config=config
+                model=model, contents=build_prompt(today), config=config
             )
             data = json.loads(response.text)
             missing = [k for k in RESPONSE_SCHEMA["required"] if not data.get(k)]
@@ -101,55 +110,60 @@ def generate_spiritual_content(client: genai.Client, today: str) -> dict:
             usage = getattr(response, "usage_metadata", None)
             if usage:
                 print(
-                    f"Token 用量：prompt={getattr(usage, 'prompt_token_count', '?')} "
+                    f"Token 用量（{model}）：prompt={getattr(usage, 'prompt_token_count', '?')} "
                     f"output={getattr(usage, 'candidates_token_count', '?')} "
                     f"total={getattr(usage, 'total_token_count', '?')}"
                 )
             return data
         except genai_errors.APIError as e:
             code = getattr(e, "code", None)
-            if code == 429:
-                if rate_limit_retries >= RATE_LIMIT_RETRIES:
-                    print(
-                        f"Gemini API 限流（429）重試 {rate_limit_retries} 次後仍失敗，"
-                        f"{today} 內容缺文。每分鐘額度約 60 秒即恢復，持續 429 通常代表"
-                        "每日額度用罄（免費層，或金鑰與其他專案共用）——"
-                        "可至 AI Studio 檢查用量；下次排程會自動補缺"
-                        f"（{LOOKBACK_DAYS} 天內），或手動 dispatch 指定 date 補產。",
-                        file=sys.stderr,
-                    )
-                    raise
+            if code == 429 and rate_limit_retries < RATE_LIMIT_RETRIES_PER_MODEL:
                 rate_limit_retries += 1
                 wait = RATE_LIMIT_WAIT_SECONDS
-                print(
-                    f"Gemini API 限流（429），{wait} 秒後重試"
-                    f"（{rate_limit_retries}/{RATE_LIMIT_RETRIES} 次重試）…",
-                    file=sys.stderr,
-                )
-            elif code in OVERLOAD_CODES:
-                if overload_retries >= OVERLOAD_RETRIES:
-                    print(
-                        f"Gemini API 過載（HTTP {code}）重試 {overload_retries} 次後"
-                        f"仍失敗，{today} 內容缺文；下次排程會自動補缺"
-                        f"（{LOOKBACK_DAYS} 天內），或手動 dispatch 指定 date 補產。",
-                        file=sys.stderr,
-                    )
-                    raise
+                kind = "限流（429）"
+                count = f"{rate_limit_retries}/{RATE_LIMIT_RETRIES_PER_MODEL}"
+            elif code in OVERLOAD_CODES and overload_retries < OVERLOAD_RETRIES_PER_MODEL:
                 overload_retries += 1
                 wait = min(BACKOFF_BASE_SECONDS * (2 ** (overload_retries - 1)),
                            BACKOFF_MAX_SECONDS)
-                print(
-                    f"Gemini API 暫時性錯誤（HTTP {code}），"
-                    f"{wait} 秒後重試（{overload_retries}/{OVERLOAD_RETRIES} 次重試）…",
-                    file=sys.stderr,
-                )
+                kind = f"暫時性錯誤（HTTP {code}）"
+                count = f"{overload_retries}/{OVERLOAD_RETRIES_PER_MODEL}"
             else:
-                print(
-                    f"Gemini API 錯誤（HTTP {code}），非暫時性錯誤，不重試。",
-                    file=sys.stderr,
-                )
                 raise
+            print(f"{model} {kind}，{wait} 秒後重試（{count} 次重試）…", file=sys.stderr)
             time.sleep(wait)
+
+
+def generate_spiritual_content(client: genai.Client, today: str) -> tuple:
+    """依 MODELS 順序嘗試，回傳 (data, 實際使用的模型)。"""
+    config = types.GenerateContentConfig(
+        response_mime_type="application/json",
+        response_schema=RESPONSE_SCHEMA,
+    )
+    errors = []
+    for i, model in enumerate(MODELS):
+        try:
+            data = call_model(client, model, today, config)
+        except (genai_errors.APIError, json.JSONDecodeError, ValueError) as e:
+            code = getattr(e, "code", None)
+            reason = f"HTTP {code}" if code is not None else f"{type(e).__name__}: {e}"
+            errors.append(f"{model}（{reason}）")
+            nxt = f"，改用 {MODELS[i + 1]}" if i + 1 < len(MODELS) else ""
+            print(f"{model} 失敗（{reason}）{nxt}", file=sys.stderr)
+            continue
+        if i > 0:
+            print(f"已由備援模型 {model} 產出（主模型 {MODELS[0]} 失敗）")
+        return data, model
+    hint = ""
+    if any("HTTP 429" in err for err in errors):
+        hint = ("持續 429 通常代表每日額度用罄（免費層，或金鑰與其他專案共用）——"
+                "可至 AI Studio 檢查用量；")
+    print(
+        f"所有模型皆失敗：{'、'.join(errors)}。{today} 內容缺文；{hint}"
+        f"下次排程會自動補缺（{LOOKBACK_DAYS} 天內），或手動 dispatch 指定 date 補產。",
+        file=sys.stderr,
+    )
+    raise AllModelsFailed("、".join(errors))
 
 
 def render_markdown(today: str, data: dict) -> str:
@@ -172,7 +186,7 @@ status: generated
 """
 
 
-def render_json(today: str, data: dict) -> str:
+def render_json(today: str, data: dict, model: str) -> str:
     payload = {
         "meta": {
             "schema_version": 1,
@@ -181,7 +195,7 @@ def render_json(today: str, data: dict) -> str:
             "generated_at": datetime.now(TZ).isoformat(timespec="seconds"),
             "producer": "sync-g-code",
             "source_chain": "gemini",
-            "model": MODEL,
+            "model": model,
         },
         "quote": {"en": data["quote_en"], "zh": data["quote_zh"]},
         "guidance": data["guidance"],
@@ -198,11 +212,11 @@ def report_exists(day: str) -> bool:
     return all(p.exists() for p in report_paths(day))
 
 
-def write_files(today: str, data: dict) -> list:
+def write_files(today: str, data: dict, model: str) -> list:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     files = []
     for path, text in zip(report_paths(today),
-                          (render_markdown(today, data), render_json(today, data))):
+                          (render_markdown(today, data), render_json(today, data, model))):
         # 契約：UTF-8 無 BOM、LF 換行
         path.write_bytes(text.replace("\r\n", "\n").encode("utf-8"))
         files.append(path)
@@ -266,7 +280,7 @@ def main():
     for i, day in enumerate(plan):
         print(f"正在解碼 {day} 的 G-Code...")
         try:
-            data = generate_spiritual_content(client, day)
+            data, model = generate_spiritual_content(client, day)
         except Exception as e:
             # 重試已耗盡＝API 此刻不可用，其餘日期多半也會失敗——
             # 不再空等，留給下次排程自癒（已產出的日期照常回存）
@@ -275,7 +289,7 @@ def main():
                   f"本次未完成：{', '.join(failed)}", file=sys.stderr)
             break
         print(render_markdown(day, data))
-        for path in write_files(day, data):
+        for path in write_files(day, data, model):
             print(f"已輸出：{path}")
 
     if failed:
