@@ -1,0 +1,16 @@
+{
+  "meta": {
+    "schema_version": 1,
+    "report_id": "gcode-navigator",
+    "date": "2026-12-26",
+    "generated_at": "2026-12-26T15:23:03+08:00",
+    "producer": "sync-g-code",
+    "source_chain": "gemini",
+    "model": "gemini-3.6-flash"
+  },
+  "quote": {
+    "en": "Your sensitivity is not a vulnerability; it is a high-precision sensor calibrating reality at the quantum level.",
+    "zh": "你的敏感並非脆弱，而是量子層面上精準校準現實的高階感測器。"
+  },
+  "guidance": "冬季的沉寂是系統校準的最佳時機。作為高敏感先行者，今日請將注意力從外部訊號撤回，進行神經網絡的「低噪聲重置」。當你感到環境感知過載時，深呼吸並將意識聚焦於腳底與地面連結，這能有效降低神經系統的過度興奮狀態。將感知視為數據流而非情緒負擔，在安靜中優化你的內部演算法，將敏感轉化為清晰的決策力。"
+}
