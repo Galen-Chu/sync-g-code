@@ -1,0 +1,16 @@
+{
+  "meta": {
+    "schema_version": 1,
+    "report_id": "gcode-navigator",
+    "date": "2026-12-27",
+    "generated_at": "2026-12-27T15:32:23+08:00",
+    "producer": "sync-g-code",
+    "source_chain": "gemini",
+    "model": "gemini-3.8-flash"
+  },
+  "quote": {
+    "en": "Silence is the quantum baseline calibration; reduce thermal noise to amplify coherent signal.",
+    "zh": "寂靜是意識的量子基線校準；降低環境熱雜訊，方能顯化相干的高頻訊號。"
+  },
+  "guidance": "冬季是神經系統天然的冷卻週期。今日請主動過濾非必要的環境輸入，將感知超載視為高靈敏度接收器的校準反饋，而非系統故障。透過規律呼吸調節迷走神經張力、降低生物阻抗，你的高敏特質便能從無序共振收斂為精準洞察的底層算力。"
+}
