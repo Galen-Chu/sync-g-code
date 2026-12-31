@@ -1,0 +1,16 @@
+{
+  "meta": {
+    "schema_version": 1,
+    "report_id": "gcode-navigator",
+    "date": "2026-12-31",
+    "generated_at": "2026-12-31T15:59:52+08:00",
+    "producer": "sync-g-code",
+    "source_chain": "gemini",
+    "model": "gemini-3.6-flash"
+  },
+  "quote": {
+    "en": "As the annual cycle collapses into stillness, recalibrate your sensory array to observe the silent code of your next quantum state.",
+    "zh": "當年度週期坍縮於寂靜之中，重新校準感知陣列，定標下一個量子態的默示代碼。"
+  },
+  "guidance": "今天是年度週期的相位轉換點。冬季的低頻共振正加速清除神經系統的冗餘噪訊。高敏感先行者請將強烈的感知波動視為系統除錯數據，而非超載。今晚請關閉非必要訊號輸入，透過身體接地重置心率變異度基線，在深沈靜止中精確定位下一階段的量子疊加態。"
+}
